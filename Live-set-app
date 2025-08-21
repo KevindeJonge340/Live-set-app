@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Live Setlist App</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #121212;
+            color: #E0E0E0;
+        }
+        .container {
+            max-width: 600px;
+            margin: auto;
+            padding: 2rem;
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+        .loading-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0, 0, 0, 0.8);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            z-index: 100;
+        }
+        .message-box {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background-color: #2c2c2c;
+            color: #fff;
+            padding: 20px;
+            border-radius: 10px;
+            box-shadow: 0 4px 10px rgba(0, 0, 0, 0.5);
+            z-index: 101;
+            text-align: center;
+        }
+        .message-box button {
+            margin-top: 10px;
+            padding: 8px 16px;
+            border-radius: 5px;
+            background-color: #4CAF50;
+            color: white;
+            border: none;
+            cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+
+<div id="loading-overlay" class="loading-overlay hidden">
+    <div class="animate-spin rounded-full h-16 w-16 border-t-2 border-b-2 border-green-500"></div>
+</div>
+
+<div id="message-box" class="message-box hidden">
+    <p id="message-text"></p>
+    <button onclick="hideMessage()">OK</button>
+</div>
+
+<div class="container flex flex-col items-center py-8">
+    <h1 class="text-3xl font-bold mb-4 text-center">Live Setlist App</h1>
+    <p id="user-id" class="text-xs text-gray-500 mb-6"></p>
+
+    <!-- Zoeksectie -->
+    <div class="w-full mb-6">
+        <label for="artist-input" class="block text-sm font-medium text-gray-400 mb-1">Artiest of Band Naam:</label>
+        <div class="flex">
+            <input type="text" id="artist-input" placeholder="Zoek naar artiesten..." class="flex-grow rounded-l-lg p-2 bg-gray-700 text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-green-500">
+            <button id="search-button" class="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-4 rounded-r-lg transition-colors">Zoek</button>
+        </div>
+        <div id="artist-list" class="mt-2 space-y-2"></div>
+    </div>
+
+    <!-- Setlist sectie -->
+    <div id="setlist-section" class="w-full hidden">
+        <h2 id="setlist-title" class="text-2xl font-bold mb-4 text-center text-green-400"></h2>
+        <div class="flex justify-center space-x-4 mb-4">
+            <button id="sort-button" class="bg-purple-600 hover:bg-purple-700 text-white font-bold py-2 px-4 rounded-lg transition-colors">Sorteer alfabetisch</button>
+            <button id="reset-button" class="bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-4 rounded-lg transition-colors">Reset setlist</button>
+        </div>
+        <div id="setlist" class="bg-gray-800 rounded-lg p-4 shadow-lg mb-6">
+            <ul id="song-list" class="space-y-3">
+                <!-- Nummers worden hier dynamisch toegevoegd -->
+            </ul>
+        </div>
+    
+        <!-- Nummer toevoegen formulier -->
+        <div class="bg-gray-800 rounded-lg p-4 shadow-lg">
+            <form id="add-song-form" class="flex flex-col space-y-4">
+                <label for="song-input" class="text-sm font-medium text-gray-400">Nummer toevoegen:</label>
+                <input type="text" id="song-input" placeholder="Naam van het nummer..." class="rounded-lg p-2 bg-gray-700 text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-green-500">
+                <button type="submit" class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded-lg transition-colors">Voeg toe</button>
+            </form>
+        </div>
+    </div>
+</div>
+
+<script type="module">
+    // Firebase imports
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, onSnapshot, setDoc, collection, query, where, getDocs, addDoc, getDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    // Globale variabelen
+    const loadingOverlay = document.getElementById('loading-overlay');
+    const artistInput = document.getElementById('artist-input');
+    const searchButton = document.getElementById('search-button');
+    const artistList = document.getElementById('artist-list');
+    const setlistSection = document.getElementById('setlist-section');
+    const setlistTitle = document.getElementById('setlist-title');
+    const songList = document.getElementById('song-list');
+    const addSongForm = document.getElementById('add-song-form');
+    const songInput = document.getElementById('song-input');
+    const userIdDisplay = document.getElementById('user-id');
+    const messageBox = document.getElementById('message-box');
+    const messageText = document.getElementById('message-text');
+    const sortButton = document.getElementById('sort-button');
+    const resetButton = document.getElementById('reset-button');
+
+    let db;
+    let auth;
+    let currentUserId;
+    let appId;
+    let currentArtistId;
+
+    // Toont een bericht in een modale box
+    function showMessage(message) {
+        messageText.textContent = message;
+        messageBox.classList.remove('hidden');
+    }
+
+    // Verbergt de modale box
+    window.hideMessage = function() {
+        messageBox.classList.add('hidden');
+    }
+
+    // Toon laadscherm
+    function showLoading() {
+        loadingOverlay.classList.remove('hidden');
+    }
+
+    // Verberg laadscherm
+    function hideLoading() {
+        loadingOverlay.classList.add('hidden');
+    }
+
+    // Haal globale variabelen op en initialiseer Firebase
+    async function initializeFirebase() {
+        showLoading();
+        try {
+            appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+            const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+
+            if (Object.keys(firebaseConfig).length === 0) {
+                console.error("Firebase config is niet gedefinieerd.");
+                showMessage("Fout: Firebase-configuratie is niet beschikbaar. De app werkt mogelijk niet correct.");
+                return;
+            }
+
+            const app = initializeApp(firebaseConfig);
+            db = getFirestore(app);
+            auth = getAuth(app);
+
+            // Meld de gebruiker aan
+            const authToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+            if (authToken) {
+                await signInWithCustomToken(auth, authToken);
+            } else {
+                await signInAnonymously(auth);
+            }
+
+            onAuthStateChanged(auth, (user) => {
+                if (user) {
+                    currentUserId = user.uid;
+                    userIdDisplay.textContent = `Gebruiker ID: ${currentUserId}`;
+                    hideLoading();
+                } else {
+                    currentUserId = null;
+                    userIdDisplay.textContent = 'Gebruiker ID: Niet aangemeld';
+                    hideLoading();
+                }
+            });
+
+        } catch (error) {
+            console.error("Fout bij het initialiseren van Firebase:", error);
+            showMessage("Fout bij het laden. Probeer de pagina te vernieuwen.");
+        }
+    }
+
+    // Zoek naar artiesten in de database
+    async function searchArtist(name) {
+        if (!db) {
+            showMessage("Fout: Database niet geïnitialiseerd.");
+            return;
+        }
+        artistList.innerHTML = '';
+        showLoading();
+
+        try {
+            const artistsRef = collection(db, `/artifacts/${appId}/public/data/artists`);
+            // Query om een artiest te zoeken op naam
+            const q = query(artistsRef, where("name", "==", name));
+            const querySnapshot = await getDocs(q);
+
+            if (querySnapshot.empty) {
+                showMessage(`Artiest "${name}" niet gevonden. Wil je hem toevoegen?`);
+                const newArtistButton = document.createElement('button');
+                newArtistButton.textContent = 'Voeg Artiest Toe';
+                newArtistButton.className = 'w-full bg-yellow-500 hover:bg-yellow-600 text-white font-bold py-2 px-4 rounded-lg mt-2 transition-colors';
+                newArtistButton.onclick = () => createArtist(name);
+                artistList.appendChild(newArtistButton);
+            } else {
+                querySnapshot.forEach((doc) => {
+                    const artist = doc.data();
+                    const artistCard = document.createElement('div');
+                    artistCard.className = 'bg-gray-700 p-4 rounded-lg shadow-md hover:bg-gray-600 transition-colors cursor-pointer';
+                    artistCard.innerHTML = `<h3 class="text-xl font-bold">${artist.name}</h3>`;
+                    artistCard.onclick = () => selectArtist(doc.id, artist.name);
+                    artistList.appendChild(artistCard);
+                });
+            }
+        } catch (error) {
+            console.error("Fout bij het zoeken naar artiesten:", error);
+            showMessage("Fout bij het zoeken. Probeer het later opnieuw.");
+        } finally {
+            hideLoading();
+        }
+    }
+
+    // Maak een nieuwe artiest aan en selecteer deze
+    async function createArtist(name) {
+        if (!db) {
+            showMessage("Fout: Database niet geïnitialiseerd.");
+            return;
+        }
+        showLoading();
+        try {
+            const artistsRef = collection(db, `/artifacts/${appId}/public/data/artists`);
+            const newArtistRef = await addDoc(artistsRef, {
+                name: name,
+                createdAt: new Date()
+            });
+            showMessage(`Artiest "${name}" is toegevoegd!`);
+            selectArtist(newArtistRef.id, name);
+        } catch (error) {
+            console.error("Fout bij het aanmaken van artiest:", error);
+            showMessage("Fout bij het aanmaken van de artiest. Probeer het later opnieuw.");
+        } finally {
+            hideLoading();
+        }
+    }
+
+    // Selecteer een artiest en toon de setlist
+    function selectArtist(artistId, artistName) {
+        currentArtistId = artistId;
+        setlistTitle.textContent = artistName;
+        artistList.innerHTML = '';
+        setlistSection.classList.remove('hidden');
+
+        // Luister in real-time naar de setlist
+        const setlistRef = doc(db, `/artifacts/${appId}/public/data/artists/${artistId}`);
+        onSnapshot(setlistRef, (docSnap) => {
+            if (docSnap.exists() && docSnap.data().setlist) {
+                renderSetlist(docSnap.data().setlist);
+            } else {
+                renderSetlist([]);
+            }
+        }, (error) => {
+            console.error("Fout bij het laden van de setlist:", error);
+            showMessage("Kon de setlist niet laden. Probeer het later opnieuw.");
+        });
+
+        addSongForm.onsubmit = (e) => {
+            e.preventDefault();
+            addSong(artistId);
+        };
+    }
+
+    // Render de setlist op de pagina
+    function renderSetlist(songs) {
+        songList.innerHTML = '';
+        if (songs.length === 0) {
+            songList.innerHTML = '<li class="text-center text-gray-500">Nog geen nummers op de setlist. Voeg de eerste toe!</li>';
+        } else {
+            songs.forEach((song, index) => {
+                const li = document.createElement('li');
+                li.className = 'bg-gray-700 p-3 rounded-md flex justify-between items-center';
+                li.innerHTML = `
+                    <span class="text-white">${index + 1}. ${song.name}</span>
+                    <span class="text-xs text-gray-400">Toegevoegd door: ${song.userId.substring(0, 8)}...</span>
+                `;
+                songList.appendChild(li);
+            });
+        }
+    }
+
+    // Voeg een nieuw nummer toe aan de setlist
+    async function addSong(artistId) {
+        const songName = songInput.value.trim();
+        if (!songName) return;
+        if (!currentUserId) {
+            showMessage("Fout: Kan geen nummer toevoegen. Gebruiker is niet aangemeld.");
+            return;
+        }
+
+        showLoading();
+        try {
+            const setlistRef = doc(db, `/artifacts/${appId}/public/data/artists/${artistId}`);
+            const docSnap = await getDoc(setlistRef);
+            let currentSetlist = [];
+            if (docSnap.exists() && docSnap.data().setlist) {
+                currentSetlist = docSnap.data().setlist;
+            }
+
+            const newSong = {
+                name: songName,
+                userId: currentUserId,
+                timestamp: new Date()
+            };
+            currentSetlist.push(newSong);
+
+            await setDoc(setlistRef, { setlist: currentSetlist }, { merge: true });
+            songInput.value = '';
+            showMessage('Nummer succesvol toegevoegd!');
+        } catch (error) {
+            console.error("Fout bij het toevoegen van nummer:", error);
+            showMessage("Fout bij het toevoegen van het nummer. Probeer het opnieuw.");
+        } finally {
+            hideLoading();
+        }
+    }
+
+    // Sorteer de setlist alfabetisch
+    async function sortSetlist() {
+        if (!currentArtistId) {
+            showMessage("Selecteer eerst een artiest.");
+            return;
+        }
+        showLoading();
+        try {
+            const setlistRef = doc(db, `/artifacts/${appId}/public/data/artists/${currentArtistId}`);
+            const docSnap = await getDoc(setlistRef);
+            if (docSnap.exists() && docSnap.data().setlist) {
+                const songs = docSnap.data().setlist;
+                songs.sort((a, b) => a.name.localeCompare(b.name));
+                await setDoc(setlistRef, { setlist: songs }, { merge: true });
+                showMessage("Setlist is alfabetisch gesorteerd.");
+            }
+        } catch (error) {
+            console.error("Fout bij het sorteren:", error);
+            showMessage("Fout bij het sorteren van de setlist. Probeer het opnieuw.");
+        } finally {
+            hideLoading();
+        }
+    }
+
+    // Reset de setlist (maak leeg)
+    async function resetSetlist() {
+        if (!currentArtistId) {
+            showMessage("Selecteer eerst een artiest.");
+            return;
+        }
+        showLoading();
+        try {
+            const setlistRef = doc(db, `/artifacts/${appId}/public/data/artists/${currentArtistId}`);
+            await setDoc(setlistRef, { setlist: [] }, { merge: true });
+            showMessage("Setlist is leeggemaakt.");
+        } catch (error) {
+            console.error("Fout bij het resetten:", error);
+            showMessage("Fout bij het leegmaken van de setlist. Probeer het opnieuw.");
+        } finally {
+            hideLoading();
+        }
+    }
+
+    // Event listeners
+    searchButton.addEventListener('click', () => {
+        const artistName = artistInput.value.trim();
+        if (artistName) {
+            searchArtist(artistName);
+        } else {
+            showMessage('Voer een artiestennaam in om te zoeken.');
+        }
+    });
+
+    artistInput.addEventListener('keypress', (e) => {
+        if (e.key === 'Enter') {
+            searchButton.click();
+        }
+    });
+
+    sortButton.addEventListener('click', sortSetlist);
+    resetButton.addEventListener('click', resetSetlist);
+    
+    // Start de app
+    window.onload = initializeFirebase;
+</script>
+
+</body>
+</html>
